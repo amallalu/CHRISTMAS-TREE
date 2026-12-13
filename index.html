@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Christmas tree studio</title>
+<meta name="claude:search" content="A drag and drop Christmas tree builder game. Pick up branches and decorations, arrange them on a big tree, change leaf colour and background, undo mistakes and finish for a star rating.">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;800&family=Cormorant+Garamond:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:dark;--ink:#fff;--glass:#ffffff1c;--gold:#ffd45c}
+*{box-sizing:inherit;margin:0}
+html,body{height:100%;overflow:hidden}
+body{display:flex;flex-direction:column;font-family:system-ui,sans-serif;color:var(--ink);background:linear-gradient(#050b24,#1d3a6e);user-select:none;-webkit-user-select:none}
+.bar,#tray{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;padding:6px}
+button{font:inherit;color:var(--ink);background:var(--glass);border:1px solid #ffffff33;border-radius:14px;padding:7px 12px;cursor:pointer;backdrop-filter:blur(8px)}
+button:focus-visible{outline:3px solid var(--gold)}
+button:disabled{opacity:.4}
+.main{background:var(--gold);color:#231a00;font-weight:700}
+.dot{width:28px;height:28px;padding:0;border-radius:50%;border:2px solid #fff}
+#msg{text-align:center;font-size:.9rem;padding:0 8px}
+canvas{flex:1;min-height:0;width:100%;touch-action:none;cursor:grab}
+#tray button{touch-action:none;min-width:70px;font-size:.75rem}
+#tray b{display:block;font-size:1.5rem}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;text-align:center;padding:24px;background:#030818e0}
+.screen[hidden]{display:none}
+h1{font-size:clamp(2rem,9vw,3.5rem)}
+body{font-family:"Cormorant Garamond",Georgia,serif;font-size:1.05rem;font-weight:700}
+h1,#score,.main{font-family:Cinzel,Georgia,serif;letter-spacing:.03em}
+h1{color:#f6d98a;text-shadow:0 0 24px #f6d98a80}
+#score{color:#f6d98a;margin-right:6px}
+button{border-color:#f6d98a66;background:linear-gradient(#ffffff26,#ffffff0d);box-shadow:0 4px 12px #0005}
+button[aria-pressed=true]{border-color:#f6d98a;background:#f6d98a40}
+.main{background:linear-gradient(#ffe7a3,#c9962f);color:#2a1c00}
+.dot{border-color:#f6d98a}
+#tray{background:#00000055;border-top:1px solid #f6d98a55;border-radius:20px 20px 0 0}
+#tray canvas{display:block;flex:none;width:42px;height:42px;margin:auto;pointer-events:none}
+#arrange[hidden]{display:none}
+</style>
+</head>
+<body>
+<div class="bar"><span id="score"></span><button id="undo">↩️ Undo</button><button id="mode" aria-pressed="false">📍 Arrange</button><button id="reset">🔄 Restart</button><button id="finish" class="main">Finish</button><button id="save">💾 Save</button><button id="download">🖼️ Download image</button></div>
+<div class="bar" id="looks"></div>
+<p id="msg" aria-live="polite"></p>
+<canvas id="c" aria-label="Your Christmas tree"></canvas>
+<div class="bar" id="arrange" hidden><button data-n="-4,0" aria-label="Move left">◀</button><button data-n="0,-4" aria-label="Move up">▲</button><button data-n="0,4" aria-label="Move down">▼</button><button data-n="4,0" aria-label="Move right">▶</button><button id="remove">Remove</button></div>
+<div id="tray"></div>
+<div class="screen" id="start"><h1>🎄 Tree studio</h1><p>Drag branches onto the trunk, then decorate your tree your way.</p><button class="main" id="play">Start building</button></div>
+<div class="screen" id="end" hidden><h1 id="stars"></h1><p id="result"></p><button class="main" id="back">Keep arranging</button><button id="new">New tree</button><button id="download2">🖼️ Download image</button><p id="note" role="status"></p></div>
+<script>
+const $ = id => document.getElementById(id);
+const canvas = $('c');
+let ctx = canvas.getContext('2d'), arranging = false, chosen = null, sel = null;
+const rand = (a, b) => Math.random() * (b - a) + a;
+const colors = ['#e8263a', '#ffc83d', '#2f8fe0', '#c94fd0', '#e9eef5'];
+const KINDS = { garland: ['🎗️', 'Garland'], light: ['💡', 'Lights'], ball: ['🔴', 'Ball'], bell: ['🔔', 'Bell'], gift: ['🎁', 'Gift box'], pebble: ['🪨', 'Pebble'], star: ['⭐', 'Star'] };
+const LEAVES = [['Green', 140, 55, 24], ['Teal', 180, 55, 28], ['Snowy', 205, 35, 66], ['Pink', 330, 60, 50], ['Golden', 43, 75, 42]];
+const SKIES = [['Night', '#050b24', '#1d3a6e'], ['Aurora', '#04121c', '#0f7a66'], ['Sunset', '#2b1055', '#c8586c'], ['Cosy', '#2a0d10', '#7a2e22']];
+const tier = i => ({ half: 195 - i * 23, base: 520 - i * 60, h: 132 - i * 6 });
+let layers = [], items = [], past = [], drag = null, leaf = 0, scale = 1, ox = 0, oy = 0;
+const sprites = {};
+
+function sprite(i) {
+  const key = i + '-' + leaf;
+  if (sprites[key]) return sprites[key];
+  const { half, h } = tier(i), [, hue, sat, lum] = LEAVES[leaf];
+  const s = document.createElement('canvas'), w = half * 2 + 30;
+  s.width = w * 2; s.height = (h + 50) * 2;
+  const g = s.getContext('2d');
+  g.scale(2, 2); g.lineCap = 'round'; g.lineWidth = 1.5;
+  const count = 55 + half / 2;
+  for (let pass = 0; pass < 2; pass++) for (let k = 0; k < count; k++) {
+    const f = k / count * .75, x = w / 2, y = 15 + f * h;
+    const ex = x + (k % 2 ? 1 : -1) * half * (f + .25) * rand(.3, 1), ey = y + rand(10, h * .28) + (pass ? 0 : 7), mx = (x + ex) / 2;
+    g.strokeStyle = '#3a2616'; g.lineWidth = 2; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(mx, y, ex, ey); g.stroke(); g.lineWidth = 1.1;
+    for (let n = 0; n <= 24; n++) {
+      const t = n / 24, u = 1 - t;
+      const px = u*u*x + 2*u*t*mx + t*t*ex, py = u*u*y + 2*u*t*y + t*t*ey;
+      g.strokeStyle = `hsl(${hue + rand(-12, 12)} ${sat}% ${lum + rand(-10, 12) - (pass ? 0 : 12)}%)`;
+      g.beginPath();
+      for (const side of [-1, 1]) { g.moveTo(px, py); g.lineTo(px + Math.sign(ex - x) * rand(2, 9), py + side * rand(3, 10)); }
+      g.stroke();
+    }
+  }
+  return sprites[key] = { img: s, w, h: h + 50 };
+}
+
+const onTree = (x, y) => layers.some((lx, i) => {
+  const { half, base, h } = tier(i), f = (y - (base - h)) / h;
+  return f > .05 && f < 1.1 && Math.abs(x - lx) < half * f * .9 + 6;
+});
+
+// Where a piece would land, or null if it can't go there
+function fit(type, x, y) {
+  if (x < 0 || x > 400 || y < 0 || y > 600) return null;
+  if (type === 'star') return layers.length === 7 && y < 180 ? { type, x: layers[6], y: 58 } : null;
+  if (type === 'gift') return y > 470 ? { type, x, y: Math.max(540, Math.min(y, 572)) } : null;
+  if (type === 'pebble') return y > 500 ? { type, x, y: Math.max(560, Math.min(y, 590)) } : null;
+  return onTree(x, y) ? { type, x, y } : null;
+}
+const snapX = x => Math.abs(x - 200) < 20 ? 200 : Math.max(80, Math.min(320, x));
+const save = () => past.push(JSON.stringify([layers, items]));
+
+function points() {
+  return Math.round(layers.reduce((s, x) => s + 100 - Math.abs(x - 200) / 2, 0))
+    + Object.keys(KINDS).reduce((s, k) => s + (k === 'star' ? 100 : 10) * Math.min(k === 'star' ? 1 : 5, items.filter(i => i.type === k).length), 0);
+}
+function update() {
+  const building = layers.length < 7;
+  $('score').textContent = `Score ${points()}`;
+  $('undo').disabled = !past.length;
+  $('finish').disabled = building;
+  $('msg').textContent = building ? `Step 1: drag a branch onto the trunk (${layers.length} of 7). Drag branches sideways to line them up.`
+    : 'Step 2: drag decorations on. Pick them up to move, or drop them on the tray to remove.';
+  if (arranging && !building) $('msg').textContent = sel ? 'Tap a new spot or use the arrows. Press Arrange again to finish.'
+    : chosen ? `Tap the exact spot for your ${KINDS[chosen][1].toLowerCase()}.` : 'Choose an item below, or tap one on the tree.';
+  $('arrange').hidden = !(arranging && items.includes(sel));
+  for (const b of $('tray').children) b.hidden = (b.dataset.k === 'branch') !== building;
+}
+
+function toWorld(e) {
+  const r = canvas.getBoundingClientRect();
+  return [(e.clientX - r.left - ox) / scale, (e.clientY - r.top - oy) / scale];
+}
+function begin(e, d) {
+  const [x, y] = toWorld(e);
+  drag = { ...d, x, y, sx: e.clientX, sy: e.clientY };
+}
+
+const main = ctx;
+for (const [k, [icon, name]] of Object.entries({ branch: ['🌿', 'Drag branch'], ...KINDS })) {
+  const b = document.createElement('button');
+  b.dataset.k = k; b.innerHTML = `<b>${icon}</b>${name}`;
+  b.onpointerdown = e => { b.releasePointerCapture(e.pointerId); begin(e, { type: k, fresh: true }); };
+  b.onclick = e => { if (e.detail === 0) auto(k); };   // keyboard
+  $('tray').appendChild(b);
+  if (k !== 'branch') {
+    const c = document.createElement('canvas'); c.width = c.height = 100;
+    ctx = c.getContext('2d');
+    const zoom = { garland: .95, light: .95, pebble: 2.6, star: 1.6, gift: 1.6 }[k] || 2.4;
+    ctx.translate(50, k === 'gift' ? 64 : 50); ctx.scale(zoom, zoom);
+    paint({ type: k, x: 0, y: 0 }, 0);
+    b.querySelector('b').replaceWith(c);
+  }
+}
+ctx = main;
+
+function add(type, spot) {
+  if (type === 'star') items = items.filter(i => i.type !== 'star');
+  items.push({ ...spot, c: colors[Math.floor(rand(0, 5))] });
+}
+// A tap places the piece in a good spot
+function auto(type) {
+  if (type === 'branch') { if (layers.length < 7) { save(); layers.push(200); } }
+  else for (let n = 0; n < 200; n++) {
+    const spot = fit(type, rand(30, 370), type === 'star' ? 60 : rand(100, 590));
+    if (spot) { save(); add(type, spot); break; }
+  }
+  update();
+}
+
+canvas.onpointerdown = e => {
+  const [x, y] = toWorld(e);
+  const item = [...items].reverse().find(i => Math.hypot(i.x - x, i.y - y) < 22);
+  if (arranging && layers.length === 7) {
+    if (item) sel = item;
+    else {
+      const type = sel?.type || chosen, spot = type && fit(type, x, y);
+      if (spot) { save(); if (sel) Object.assign(sel, spot); else { add(type, spot); sel = items.at(-1); } }
+    }
+    update();
+  }
+  if (item) return begin(e, { type: item.type, item });
+  if (layers.length < 7) for (let i = layers.length - 1; i >= 0; i--) {
+    const { half, base, h } = tier(i);
+    if (y > base - h && y < base + 15 && Math.abs(x - layers[i]) < half) return begin(e, { type: 'branch', layer: i });
+  }
+};
+addEventListener('pointermove', e => { if (drag) [drag.x, drag.y] = toWorld(e); });
+addEventListener('pointercancel', () => drag = null);
+addEventListener('pointerup', e => {
+  if (!drag) return;
+  const d = drag; drag = null;
+  const [x, y] = toWorld(e), still = Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 8;
+  const inside = canvas.contains(document.elementFromPoint(e.clientX, e.clientY));
+  if (still) {
+    if (d.fresh && arranging && d.type !== 'branch') { chosen = d.type; sel = null; update(); }
+    else if (d.fresh) auto(d.type);
+    return;
+  }
+  if (d.type === 'branch') {
+    if (inside) { save(); d.fresh ? layers.push(snapX(x)) : layers[d.layer] = snapX(x); }
+  } else {
+    const spot = inside && fit(d.type, x, y);
+    if (d.fresh) { if (spot) { save(); add(d.type, spot); } }
+    else if (!inside) { save(); items.splice(items.indexOf(d.item), 1); }
+    else if (spot) { save(); Object.assign(d.item, spot); }
+  }
+  update();
+});
+
+function shade(x, y, r, color) {
+  const g = ctx.createRadialGradient(x - r * .4, y - r * .4, 1, x, y, r * 1.1);
+  g.addColorStop(0, '#fff'); g.addColorStop(.25, color); g.addColorStop(1, '#1a0d0d');
+  return g;
+}
+function ball(x, y, r, color) {
+  ctx.fillStyle = shade(x, y, r, color); ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+}
+function shape(fill, pts) {
+  ctx.fillStyle = fill; ctx.beginPath(); pts.forEach(p => ctx.lineTo(...p)); ctx.fill();
+}
+function line(color, width, ...c) {
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.quadraticCurveTo(c[2], c[3], c[4], c[5]); ctx.stroke();
+}
+function paint({ type, x, y, c = colors[0] }, ms) {
+  if (type === 'ball') {
+    line('#d9c27a', 1.5, x, y - 20, x + 5, y - 16, x, y - 12);
+    ball(x, y, 12, c);
+    ctx.fillStyle = '#c9a54a'; ctx.fillRect(x - 4, y - 15, 8, 5);
+    line('#ffffff90', 1.5, x - 10, y + 2, x, y - 4, x + 10, y + 2);
+  } else if (type === 'bell') {
+    ball(x, y + 13, 4, '#a87a18');
+    const g = ctx.createLinearGradient(x - 14, y, x + 14, y);
+    ['#7a5200', '#ffe9a0', '#d79b1e', '#6b4500'].forEach((v, i) => g.addColorStop(i / 3, v));
+    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(x - 15, y + 11);
+    ctx.bezierCurveTo(x - 7, y + 6, x - 10, y - 13, x, y - 13);
+    ctx.bezierCurveTo(x + 10, y - 13, x + 7, y + 6, x + 15, y + 11); ctx.fill();
+    shape('#b3122a', [[x, y - 13], [x - 11, y - 20], [x - 9, y - 9], [x, y - 13], [x + 11, y - 20], [x + 9, y - 9]]);
+  } else if (type === 'gift') {
+    shape(c, [[x - 20, y - 20], [x + 10, y - 20], [x + 10, y + 10], [x - 20, y + 10]]);
+    shape('#00000055', [[x + 10, y - 20], [x + 21, y - 28], [x + 21, y + 2], [x + 10, y + 10]]);
+    shape(c, [[x - 20, y - 20], [x - 9, y - 28], [x + 21, y - 28], [x + 10, y - 20]]);
+    shape('#ffffff40', [[x - 20, y - 20], [x - 9, y - 28], [x + 21, y - 28], [x + 10, y - 20]]);
+    shape('#f6d98a', [[x - 8, y - 20], [x - 2, y - 20], [x - 2, y + 10], [x - 8, y + 10]]);
+    line('#f6d98a', 4, x - 3, y - 24, x - 22, y - 42, x - 6, y - 26);
+    line('#f6d98a', 4, x - 3, y - 24, x + 18, y - 42, x + 3, y - 26);
+  } else if (type === 'pebble') {
+    ctx.fillStyle = shade(x, y, 14, '#8a8f98'); ctx.beginPath(); ctx.ellipse(x, y, 14, 9, -.15, 0, 7); ctx.fill();
+  } else if (type === 'star') {
+    const pts = [...Array(10)].map((_, i) => { const a = i * Math.PI / 5 - Math.PI / 2, r = i % 2 ? 11 : 27; return [x + Math.cos(a) * r, y + Math.sin(a) * r]; });
+    ctx.shadowColor = '#ffd45c'; ctx.shadowBlur = 25; shape('#d9a52c', pts); ctx.shadowBlur = 0;
+    pts.forEach((p, i) => { if (i % 2 === 0) shape('#fff1b8', [[x, y], p, pts[(i + 1) % 10]]); });
+  } else if (type === 'garland') {
+    for (let n = 0; n <= 90; n++) {
+      const t = n / 90, px = x - 45 + t * 90, py = y - 9 + Math.sin(t * Math.PI) * 18;
+      for (const k of [-1, 1]) line(n % 3 ? '#d4a52a' : '#fff0b0', 1, px, py, px + 2, py + k * 4, px + Math.sin(n * 7) * 5, py + k * (5 + n % 4));
+    }
+  } else {
+    line('#14301c', 1.5, x - 45, y - 9, x, y + 27, x + 45, y - 9);
+    for (let n = 0; n <= 6; n++) {
+      const t = n / 6, px = x - 45 + t * 90, py = y - 9 + 36 * t * (1 - t), col = colors[n % 5];
+      ctx.fillStyle = '#444'; ctx.fillRect(px - 2, py, 4, 4);
+      ctx.shadowColor = col; ctx.shadowBlur = 10 + 8 * Math.sin(ms / 250 + n + x);
+      ctx.fillStyle = shade(px, py + 9, 7, col); ctx.beginPath(); ctx.ellipse(px, py + 9, 4, 7, 0, 0, 7); ctx.fill(); ctx.shadowBlur = 0;
+    }
+  }
+}
+function layer(i, x) {
+  const s = sprite(i), { base, h } = tier(i);
+  ctx.drawImage(s.img, x - s.w / 2, base - h - 15, s.w, s.h);
+}
+
+function draw(ms) {
+  const d = devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== Math.round(W * d) || canvas.height !== Math.round(H * d)) {
+    canvas.width = Math.round(W * d); canvas.height = Math.round(H * d);
+  }
+  scale = Math.min(W / 400, H / 600); ox = (W - 400 * scale) / 2; oy = H - 600 * scale;
+  ctx.setTransform(d, 0, 0, d, 0, 0); ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#ffffffb0';
+  for (let n = 0; n < 90; n++) { ctx.beginPath(); ctx.arc((n * 137.5 + Math.sin(ms / 900 + n) * 12) % W, (n * 89 + ms * .03) % H, 1 + n % 3 * .6, 0, 7); ctx.fill(); }
+  ctx.translate(ox, oy); ctx.scale(scale, scale);
+  scene(ms);
+  requestAnimationFrame(draw);
+}
+
+function scene(ms) {
+  ctx.fillStyle = '#e6eefc'; ctx.beginPath(); ctx.ellipse(200, 576, 220, 24, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#5a3a22'; ctx.beginPath(); ctx.moveTo(172, 572); ctx.lineTo(196, 140); ctx.lineTo(204, 140); ctx.lineTo(228, 572); ctx.fill();
+  layers.forEach((x, i) => { if (!drag || drag.layer !== i) layer(i, x); });
+  for (const k in KINDS) items.filter(i => i.type === k && (!drag || drag.item !== i)).forEach(i => paint(i, ms));
+  if (arranging && items.includes(sel)) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.arc(sel.x, sel.y, 28, 0, 7); ctx.stroke(); ctx.setLineDash([]); }
+  if (drag) {                              // the piece in your hand
+    ctx.globalAlpha = .85;
+    if (drag.type === 'branch') layer(drag.layer ?? layers.length, drag.x);
+    else paint({ type: drag.type, x: drag.x, y: drag.y, c: drag.item?.c }, ms);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function swatch(label, css, action) {
+  const b = document.createElement('button');
+  b.className = 'dot'; b.style.background = css; b.title = label; b.setAttribute('aria-label', label); b.onclick = action;
+  $('looks').appendChild(b);
+}
+$('looks').append('Leaves');
+LEAVES.forEach(([n, h, s, l], i) => swatch(n + ' leaves', `hsl(${h} ${s}% ${l}%)`, () => leaf = i));
+$('looks').append('Sky');
+let sky = 0;
+function setSky(i) {
+  sky = i;
+  document.body.style.background = `linear-gradient(${SKIES[i][1]},${SKIES[i][2]})`;
+}
+SKIES.forEach(([n, a, b], i) => swatch(n + ' sky', `linear-gradient(${a},${b})`, () => setSky(i)));
+
+const KEY = 'my-xmas-tree';
+function tell(text) { $('msg').textContent = $('note').textContent = text; }
+$('save').onclick = () => {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ layers, items, leaf, sky }));
+    tell('Tree saved in this browser.');
+  } catch { tell('Could not save here. Use Download image instead.'); }
+};
+function load() {
+  try {
+    const t = JSON.parse(localStorage.getItem(KEY));
+    if (!t) return;
+    ({ layers, items, leaf } = t); setSky(t.sky);
+    $('play').textContent = 'Continue my tree';
+  } catch {}
+}
+
+// Paint the tree and its sky onto a separate, larger picture
+function picture() {
+  const img = document.createElement('canvas'), screen = ctx, mode = arranging;
+  img.width = 800; img.height = 1300;
+  ctx = img.getContext('2d');
+  const g = ctx.createLinearGradient(0, 0, 0, 1300);
+  g.addColorStop(0, SKIES[sky][1]); g.addColorStop(1, SKIES[sky][2]);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 800, 1300);
+  ctx.fillStyle = '#ffffffb0';
+  for (let n = 0; n < 130; n++) { ctx.beginPath(); ctx.arc((n * 137.5) % 800, (n * 89) % 1300, 2 + n % 3, 0, 7); ctx.fill(); }
+  ctx.fillStyle = '#f6d98a'; ctx.textAlign = 'center'; ctx.font = '800 58px Cinzel, Georgia, serif';
+  ctx.fillText('Merry Christmas', 400, 80);
+  ctx.translate(0, 100); ctx.scale(2, 2);
+  arranging = false; scene(0); arranging = mode;
+  ctx = screen;
+  return img;
+}
+
+const downloads = window.claude?.use('downloads');
+function download() {
+  picture().toBlob(async blob => {
+    const filename = 'my-christmas-tree.png';
+    try {
+      if (downloads) {
+        const api = await downloads;
+        if (!api) return tell('Downloading is not available in this view.');
+        await api.save({ filename, data: blob });
+      } else {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+      }
+    } catch { tell('The image was not downloaded. Press the button to try again.'); }
+  }, 'image/png');
+}
+$('download').onclick = $('download2').onclick = download;
+
+$('mode').onclick = () => { arranging = !arranging; chosen = sel = null; $('mode').setAttribute('aria-pressed', arranging); update(); };
+for (const b of document.querySelectorAll('[data-n]')) b.onclick = () => {
+  const [dx, dy] = b.dataset.n.split(',').map(Number), spot = fit(sel.type, sel.x + dx, sel.y + dy);
+  if (spot) { save(); Object.assign(sel, spot); update(); }
+};
+$('remove').onclick = () => { save(); items.splice(items.indexOf(sel), 1); sel = null; update(); };
+function restart() { chosen = sel = null; layers = []; items = []; past = []; drag = null; $('end').hidden = true; update(); }
+$('play').onclick = () => $('start').hidden = true;
+$('undo').onclick = () => { if (past.length) [layers, items] = JSON.parse(past.pop()); sel = null; update(); };
+$('reset').onclick = $('new').onclick = restart;
+$('back').onclick = () => $('end').hidden = true;
+$('finish').onclick = () => {
+  const p = points();
+  $('stars').textContent = '⭐'.repeat(p >= 900 ? 3 : p >= 750 ? 2 : 1);
+  $('result').textContent = `You scored ${p}. Merry Christmas!`;
+  $('end').hidden = false;
+};
+load();
+update();
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
